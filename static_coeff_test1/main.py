@@ -44,15 +44,15 @@ warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 MOCK = "--mock" in sys.argv
 
-ALPHA_RANGE = (-10.0, 30.0)                 # deg
-MACH_RANGE = (0.05, 0.20)                   # Mach 0 would mean Re = 0, so start at 0.05
+ALPHA_RANGE = (-10.0, 20.0)                 # deg
+MACH_RANGE = (0.3, 0.8)                   # Mach 0 would mean Re = 0, so start at 0.05
 RE_RANGE = (mach_to_re(MACH_RANGE[0]), mach_to_re(MACH_RANGE[1]))
 
-N_ALPHA = 41                                # table nodes in alpha (1 deg steps)
+N_ALPHA = 31                                # table nodes in alpha (1 deg steps)
 N_RE = 7                                    # table nodes in Re
 
-MAX_CASES = 25                              # total CFD budget, initial cases included
-TOL = 0.02                                  # stop when the largest error estimate is
+MAX_CASES = 50                              # total CFD budget, initial cases included
+TOL = 0.04                                  # stop when the largest error estimate is
                                             # below 2 % of the range of each coefficient
 
 # Correlation function smoothness. 0.5 is the exponential function used in the paper.

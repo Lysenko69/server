@@ -272,7 +272,7 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
         controls.courant_number = 1
         calculation.iterate(iter_count=n_iter)
         controls.courant_number = 5
-        calculation.iterate(iter_count=n_iter)
+        calculation.iterate(iter_count=n_iter+1000)
 
 
     finally:
