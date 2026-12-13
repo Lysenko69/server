@@ -1,0 +1,30 @@
+# Ignore everything by default
+*
+
+# Allow directories
+!*/
+
+# Allow Python source code
+!*.py
+!*.pyw
+
+# Allow C source code and headers
+!*.c
+!*.h
+
+# Allow Makefiles
+!Makefile
+
+# Allow requirements file
+!requirements.txt
+
+# Allow this gitignore file
+!.gitignore
+
+# Ignore virtual environments
+venv/
+.venv/
+
+# Ignore Python cache files
+__pycache__/
+*.pyc
