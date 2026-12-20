@@ -1,7 +1,7 @@
 from run_case import run_case
 
 # ---- sweep settings (start, end and step are all included in the sweep)
-RPM_START, RPM_END, RPM_STEP = 35500, 39500,2000
+RPM_START, RPM_END, RPM_STEP = 37500, 39500,2000
 MDOT_START, MDOT_END, MDOT_STEP = 0.18, 0.26, 0.02
 
 

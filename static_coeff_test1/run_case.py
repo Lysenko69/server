@@ -7,28 +7,16 @@ One steady PyFluent case as a function of angle of attack and Reynolds number.
     out = run_case(aoa=5.0, re=30000)
     print(out["cl"], out["cd"], out["cm"])
 
-This is your aoa_sweep.py turned into a function. What changed:
-  * aoa and Re are arguments; the inlet speed is derived from Re.
-  * density and viscosity are set explicitly in Fluent, so Re is what you think it is.
-  * Cl, Cd, Cm are read back from the report files and returned as a dict.
-  * every case writes to its own results folder (no overwriting between cases).
-  * the meshing block and the unused graphics settings were removed.
-    Build the mesh once, separately, and this function only loads it.
+The inlet Mach number is derived from Re. The mesh is built separately and only
+loaded here. Every case writes to its own results folder.
 """
 
 import os
 import time
-
 import numpy as np
-
-# The Fluent imports are wrapped so that main.py can be tested with --mock
-# on a machine that has no Fluent / PyFluent installed.
-try:
-    import fluent_setup  # noqa: F401  (your local helper module)
-    import ansys.fluent.core as pyfluent
-    from ansys.fluent.core.solver import *  # noqa: F401,F403
-except ImportError:
-    pyfluent = None
+import fluent_setup  # noqa: F401  (local helper module)
+import ansys.fluent.core as pyfluent
+from ansys.fluent.core.solver import *  # noqa: F401,F403
 
 
 # ======================================================================================
@@ -36,40 +24,35 @@ except ImportError:
 # ======================================================================================
 
 CHORD = 0.1            # m
-P_OP = 10132.5         # Pa, operating pressure from your script
-T_REF = 288.15         # K, ASSUMED. You did not give a temperature.
+P_OP = 101325          # Pa
+T_REF = 300            # K
 R_AIR = 287.05         # J/(kg K)
 GAMMA = 1.4
 
-RHO = P_OP / (R_AIR * T_REF)           # kg/m^3, constant density  (= 0.1225)
-MU = 1.7894e-5                         # Pa s, Fluent's default air viscosity, ASSUMED
-A_REF = np.sqrt(GAMMA * R_AIR * T_REF) # m/s, speed of sound, only used to turn Mach into Re
+RHO = P_OP / (R_AIR * T_REF)            # kg/m^3, freestream density
+MU = 1.85e-5                            # Pa s, freestream viscosity (at T_REF)
+S_SUTH = 110.56                         # K, Sutherland constant for air
+A_REF = np.sqrt(GAMMA * R_AIR * T_REF)  # m/s, freestream speed of sound
 
-MESH_FILE = r"static_coeff_test1/airfoil.msh.h5"
+MESH_FILE = r"static_coeff_test1/airfoil.msh.h5"   # relative to the working directory
 RESULTS_ROOT = r"/home/dlysenko/simulations/static_coeff_test1/results"
 
-# Moment reference point. Your original script used x = 0.2 m (two chords behind
-# a leading edge at x = 0), which is probably a leftover. Quarter chord is used here
-# so Cm can be compared with thin airfoil theory (Cm_c/4 = 0 for a symmetric section).
-# This assumes the leading edge is at x = 0. Change it if your geometry differs.
+# Moment reference point: quarter chord, assuming the leading edge is at x = 0.
 MOMENT_CENTER = [0.25 * CHORD, 0.0, 0.0]
 
-# Fluent's z-moment is positive counter-clockwise. With the flow along +x and the
-# leading edge on the left, nose-up is clockwise, hence the minus sign.
+# Fluent's z-moment is positive counter-clockwise; nose-up is clockwise here.
 CM_SIGN = -1.0
 
-N_ITER = 350          # maximum iterations (the residual criteria can stop it earlier)
+# Iterations: up to N_ITER at Courant 1, then up to N_ITER + N_EXTRA at Courant 5.
+# The residual criteria can stop either stage earlier.
+N_ITER = 2300
+N_EXTRA = 2000
 N_AVG = 20             # coefficients are averaged over the last N_AVG iterations
 
 
 # ======================================================================================
 # Helpers
 # ======================================================================================
-
-def mach_to_re(mach):
-    """Reynolds number equivalent to a Mach number, with the constant rho, mu above."""
-    return RHO * mach * A_REF * CHORD / MU
-
 
 def re_to_velocity(re):
     """Freestream speed in m/s for a given Reynolds number."""
@@ -133,8 +116,8 @@ def _is_alive(pid):
 def _kill_new_fluent_processes(baseline):
     """
     Kill every Fluent process that did not exist before this case started.
-    Called after the normal exit, so it only does anything if Fluent failed to quit.
     Returns the number of processes that had to be killed.
+    Not safe if other Fluent cases are started while this one is running.
     """
     import signal
     leftovers = {p for p in _fluent_pids() - baseline if _is_alive(p)}
@@ -161,7 +144,7 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
     Run one steady case and return a dict with the coefficients.
 
     aoa : angle of attack in degrees
-    re  : Reynolds number based on chord (CHORD), RHO and MU
+    re  : Reynolds number based on CHORD, RHO and MU
     Returns: aoa, re, velocity, cl, cd, cm, cl_scatter, time_s
     cl_scatter is the standard deviation of Cl over the averaging window.
     A large value means the case did not settle (typical near and after stall).
@@ -171,10 +154,21 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
 
     start = time.time()
     velocity = re_to_velocity(re)
-    alpha_rad = np.deg2rad(aoa)
+    mach = velocity / A_REF
+    alpha = np.deg2rad(aoa)
 
     case_dir = os.path.join(results_root, f"aoa_{aoa:+06.2f}_Re_{re:.0f}")
     os.makedirs(case_dir, exist_ok=True)
+
+    files = {
+        "drag": os.path.join(case_dir, "body-drag.out"),
+        "lift": os.path.join(case_dir, "body-lift.out"),
+        "moment": os.path.join(case_dir, "body-moment.out"),
+    }
+    # Remove output from an earlier run of this case so old data is never read back.
+    for path in files.values():
+        if os.path.exists(path):
+            os.remove(path)
 
     baseline_pids = _fluent_pids()   # Fluent processes that existed before this case
 
@@ -192,88 +186,85 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
 
         # --- General settings ---------------------------------------------------------
         general = General(solver)
-        general.solver.type = "density-based-implicit"
+        general.solver.type = "pressure-based"
         general.operating_conditions.operating_pressure = P_OP
 
-        # --- Material: constant density and viscosity so that Re is exact -------------
+        # --- Material: ideal gas (needed by the far field), Sutherland viscosity ------
         setup = Setup(solver)
         setup.models.energy.enabled = True
         setup.materials.fluid["air"].density = {"option": "ideal-gas"}
 
-        solver.tui.define.boundary_conditions.zone_type("walls", "velocity-inlet")
-        # --- Boundary conditions (same as your script) --------------------------------
-        inlet1 = solver.settings.setup.boundary_conditions.velocity_inlet["inlet"]
-        inlet2 = solver.settings.setup.boundary_conditions.velocity_inlet["walls"]
+        # mu(T) = MU * (T/T_REF)^1.5 * (T_REF + S)/(T + S), so mu = MU in the far field
+        viscosity = setup.materials.fluid["air"].viscosity
+        viscosity.option = "sutherland"
+        viscosity.sutherland.option = "three-coefficient-method"
+        viscosity.sutherland.reference_viscosity = MU
+        viscosity.sutherland.reference_temperature = T_REF
+        viscosity.sutherland.effective_temperature = S_SUTH
 
-        inlet1.momentum.velocity_specification_method = "Components"
-        inlet1.momentum.velocity_components[0].value = velocity * np.cos(alpha_rad)
-        inlet1.momentum.velocity_components[1].value = velocity * np.sin(alpha_rad)
+        # --- Boundary conditions ------------------------------------------------------
+        farfield = solver.settings.setup.boundary_conditions.pressure_far_field["farfield"]
+        farfield.momentum.flow_direction = (np.cos(alpha), np.sin(alpha), 0.0)
+        farfield.momentum.mach_number.value = mach
+        farfield.momentum.gauge_pressure.value = 0.0
+        farfield.thermal.temperature.value = T_REF
 
-        inlet2.momentum.velocity_specification_method = "Components"
-        inlet2.momentum.velocity_components[0].value = velocity * np.cos(alpha_rad)
-        inlet2.momentum.velocity_components[1].value = velocity * np.sin(alpha_rad)
+        farfield.turbulence.turbulence_specification = "Intensity and Viscosity Ratio"
+        farfield.turbulence.turbulent_intensity = 0.0007   # fraction, = 0.07 %
+        farfield.turbulence.turbulent_viscosity_ratio = 5
 
-        solver.settings.setup.models.viscous.model = "k-omega"
-        solver.settings.setup.models.viscous.k_omega_model = "sst"
-        solver.settings.setup.models.viscous.options.curvature_correction = True
-        solver.settings.setup.models.viscous.options.compressibility_effects = True
+        # --- Turbulence ---------------------------------------------------------------
+        viscous = solver.settings.setup.models.viscous
+        viscous.model = "k-omega"
+        viscous.k_omega_model = "sst"
+        viscous.options.curvature_correction = True
+        viscous.options.compressibility_effects = True
 
-        # --- Reports ------------------------------------------------------------------
-        zones = ["curve", "end"]
+        # --- Reports (forces and moment, not Fluent's coefficients) -------------------
+        zones = ["airfoil", "airfoil_back"]
         report_defs = solver.settings.solution.report_definitions
         report_files = solver.settings.solution.monitor.report_files
 
-        drag_vector = [np.cos(alpha_rad), np.sin(alpha_rad), 0.0]
-        lift_vector = [-np.sin(alpha_rad), np.cos(alpha_rad), 0.0]
-
-        files = {
-            "drag": os.path.join(case_dir, "body-drag.out"),
-            "lift": os.path.join(case_dir, "body-lift.out"),
-            "moment": os.path.join(case_dir, "body-moment.out"),
-        }
-
         report_defs.drag["body-drag"] = {}
         report_defs.drag["body-drag"].zones = zones
-        report_defs.drag["body-drag"].force_vector = drag_vector
+        report_defs.drag["body-drag"].force_vector = [np.cos(alpha), np.sin(alpha), 0.0]
+        report_defs.drag["body-drag"].report_output_type = "Drag Force"
 
         report_defs.lift["body-lift"] = {}
         report_defs.lift["body-lift"].zones = zones
-        report_defs.lift["body-lift"].force_vector = lift_vector
+        report_defs.lift["body-lift"].force_vector = [-np.sin(alpha), np.cos(alpha), 0.0]
+        report_defs.lift["body-lift"].report_output_type = "Lift Force"
 
-        report_defs.moment["moment-cog"] = {}
-        report_defs.moment["moment-cog"].zones = zones
-        report_defs.moment["moment-cog"].mom_center = MOMENT_CENTER
-        report_defs.moment["moment-cog"].mom_axis = [0.0, 0.0, 1.0]
+        report_defs.moment["body-moment"] = {}
+        report_defs.moment["body-moment"].zones = zones
+        report_defs.moment["body-moment"].mom_center = MOMENT_CENTER
+        report_defs.moment["body-moment"].mom_axis = [0.0, 0.0, 1.0]
+        report_defs.moment["body-moment"].report_output_type = "Moment"
 
-        for file_key, report_name, rdef in [
-            ("body-drag-file", files["drag"], "body-drag"),
-            ("body-lift-file", files["lift"], "body-lift"),
-            ("body-moment-file", files["moment"], "moment-cog"),
-        ]:
-            report_files[file_key] = {}
-            report_files[file_key].report_defs = [rdef]
-            report_files[file_key].file_name = report_name
-            report_files[file_key].print = True
-            report_files[file_key].active = True
+        for key, path in files.items():
+            name = f"body-{key}"
+            report_files[f"{name}-file"] = {}
+            report_files[f"{name}-file"].report_defs = [name]
+            report_files[f"{name}-file"].file_name = path
+            report_files[f"{name}-file"].print = True
+            report_files[f"{name}-file"].active = True
 
         # --- Convergence criteria -----------------------------------------------------
         equations = solver.settings.solution.monitor.residual.equations
-        for name in ["continuity", "x-velocity", "y-velocity", "k", "omega"]:
-            equations[name].absolute_criteria = 1e-6
-
-        controls = Controls(solver)
+        for eq in ["continuity", "x-velocity", "y-velocity", "energy", "k", "omega"]:
+            equations[eq].absolute_criteria = 5e-5
 
         # --- Initialise and solve -----------------------------------------------------
         initialize = Initialization(solver)
-        initialize.compute_defaults(from_zone_name="inlet")
+        initialize.compute_defaults(from_zone_name="farfield")
         initialize.standard_initialize()
 
+        controls = Controls(solver)
         calculation = RunCalculation(solver)
-        controls.courant_number = 1
+        # controls.courant_number = 1
         calculation.iterate(iter_count=n_iter)
-        controls.courant_number = 5
-        calculation.iterate(iter_count=n_iter+1000)
-
+        # controls.courant_number = 5
+        # calculation.iterate(iter_count=n_iter + N_EXTRA)
 
     finally:
         # Exiting first makes sure Fluent has flushed the report files to disk.
@@ -283,7 +274,7 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
         print(f"     Fluent processes left after exit(): {n_killed} (killed)"
               f" | total Fluent processes now: {len(_fluent_pids())}", flush=True)
 
-    # --- Forces -> coefficients ----------------------------------------------------------
+    # --- Forces -> coefficients -------------------------------------------------------
     # Fluent 2D forces are per unit depth (1 m).
     q = 0.5 * RHO * velocity ** 2
     lift, lift_std = _read_report_file(files["lift"], N_AVG)
@@ -304,4 +295,4 @@ def run_case(aoa, re, n_iter=N_ITER, results_root=RESULTS_ROOT, processor_count=
 
 if __name__ == "__main__":
     # Quick single-case test:  python run_case.py
-    print(run_case(aoa=5.0, re=30000.0))
+    print(run_case(aoa=15.0, re=1e5))

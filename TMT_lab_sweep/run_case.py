@@ -1,5 +1,6 @@
 import fluent_setup
 import os
+import sys
 import time
 import numpy as np
 import ansys.fluent.core as pyfluent
@@ -8,7 +9,7 @@ from ansys.fluent.core.solver import *
 BASE_DIR = "/home/dlysenko/simulations/TMT_lab_sweep"
 BASE_CASE = f"{BASE_DIR}/axial-comp-base.cas"
 DEG_PER_STEP = 1.5          # rotor angle advanced per time step [deg]
-FULL_ROTATION = 4*360      # simulated rotation [deg]
+FULL_ROTATION = 2.5*360      # simulated rotation [deg]
 
 
 def _surface_report(report_defs, report_files, out_dir, name, report_type,
@@ -188,7 +189,7 @@ def run_case(rpm, mdot, outlet_pressure_atm=1.15, processor_count=4):
         transient_controls.time_step_size = time_step_size
         transient_controls.max_iter_per_time_step = 30
 
-         # ------------------------------------- Mach animation (every N steps)
+         # ------------------------------------- Pressure animation (every N steps)
         # Must be defined before calculate(): Fluent saves the frames while it runs.
         graphics.contour["total_pressure_contour_symmetry"] = {}
         tp = solver.settings.results.graphics.contour["total_pressure_contour_symmetry"]
@@ -207,9 +208,79 @@ def run_case(rpm, mdot, outlet_pressure_atm=1.15, processor_count=4):
         anim.animate_on = "total_pressure_contour_symmetry"
         anim.view = "top"
         anim.frequency_of = "time-step"
-        anim.frequency = 1
+        anim.frequency = 5
         anim.storage_type = "png"
         anim.storage_dir = frames_dir
+
+        # ------------------------------------- Velocity animation (every N steps)
+        # Must be defined before calculate(): Fluent saves the frames while it runs.
+        graphics.contour["velocity_magnitude_contour"] = {}
+        vm = solver.settings.results.graphics.contour["velocity_magnitude_contour"]
+        vm.field = "velocity-magnitude"
+        vm.surfaces_list = ["plane-contours"]
+        vm.range_options.auto_range = True
+        vm.display()
+
+        views.restore_view(view_name="top")
+        camera.zoom(factor=1.8)
+        camera.pan(right=0.0, up=0.0)
+
+        animations = solver.settings.solution.calculation_activity.solution_animations
+        animations["velocity_magnitude_contour_animation"] = {}
+        anim = animations["velocity_magnitude_contour_animation"]
+        anim.animate_on = "velocity_magnitude_contour"
+        anim.view = "top"
+        anim.frequency_of = "time-step"
+        anim.frequency = 5
+        anim.storage_type = "png"
+        anim.storage_dir = frames_dir
+
+          # ------------------------------------- Mach animation (every N steps)
+        # Must be defined before calculate(): Fluent saves the frames while it runs.
+        graphics.contour["mach_number_contour_symmetry"] = {}
+        tp = solver.settings.results.graphics.contour["mach_number_contour_symmetry"]
+        tp.field = "mach-number"
+        tp.surfaces_list = ["plane-contours"]
+        tp.range_options.auto_range = True
+        tp.display()
+
+        views.restore_view(view_name="top")
+        camera.zoom(factor=1.8)
+        camera.pan(right=0.0, up=0.0)
+
+        animations = solver.settings.solution.calculation_activity.solution_animations
+        animations["mach_number_contour_symmetry_animation"] = {}
+        anim = animations["mach_number_contour_symmetry_animation"]
+        anim.animate_on = "mach_number_contour_symmetry"
+        anim.view = "top"
+        anim.frequency_of = "time-step"
+        anim.frequency = 5
+        anim.storage_type = "png"
+        anim.storage_dir = frames_dir
+
+        # ------------------------------------- Static Pressure animation (every N steps)
+        # Must be defined before calculate(): Fluent saves the frames while it runs.
+        graphics.contour["pressure_contour_symmetry"] = {}
+        tp = solver.settings.results.graphics.contour["pressure_contour_symmetry"]
+        tp.field = "pressure"
+        tp.surfaces_list = ["plane-contours"]
+        tp.range_options.auto_range = True
+        tp.display()
+
+        views.restore_view(view_name="top")
+        camera.zoom(factor=1.8)
+        camera.pan(right=0.0, up=0.0)
+
+        animations = solver.settings.solution.calculation_activity.solution_animations
+        animations["pressure_contour_symmetry_animation"] = {}
+        anim = animations["pressure_contour_symmetry_animation"]
+        anim.animate_on = "pressure_contour_symmetry"
+        anim.view = "top"
+        anim.frequency_of = "time-step"
+        anim.frequency = 5
+        anim.storage_type = "png"
+        anim.storage_dir = frames_dir
+
 
         # ----------------------------------------------------------- solve
         calculation = RunCalculation(solver)
@@ -228,10 +299,12 @@ def run_case(rpm, mdot, outlet_pressure_atm=1.15, processor_count=4):
     return {
         "case_dir": case_dir,
         "reports": {n: f"{reports_dir}/{n}.out" for n in report_names},
-        "pressure_picture": picture_path,
         "case_file": f"{case_base}.cas.h5",
         "data_file": f"{case_base}.dat.h5",
         "time_step_size_s": time_step_size,
         "time_step_count": time_step_count,
         "elapsed_s": elapsed,
     }
+
+if __name__ == "__main__":
+    run_case(float(sys.argv[1]), float(sys.argv[2]))
