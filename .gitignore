@@ -12,6 +12,13 @@
 !*.c
 !*.h
 
+# Allow CSV files
+!*.csv
+
+# Allow OUT files
+!*.out
+
+
 # Allow Makefiles
 !Makefile
 
