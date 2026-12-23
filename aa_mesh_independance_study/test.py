@@ -120,7 +120,7 @@ report_defs.lift["body-lift"].force_vector = [1, 1, 1]
 # AoA sweep
 # =====================================================================================
 
-alpha_list = [0]  # degrees
+alpha_list = [0, 5, 10]  # degrees
 
 results_forces = []   
 results_moments = []    
@@ -166,11 +166,11 @@ for alpha in alpha_list:
     # --- Run ---
     calculation = RunCalculation(solver)
     controls.courant_number = 1
-    calculation.iterate(iter_count=1)
-    # controls.courant_number = 5
-    # calculation.iterate(iter_count=500)
-    # controls.courant_number = 10
-    # calculation.iterate(iter_count=500)
+    calculation.iterate(iter_count=100)
+    controls.courant_number = 5
+    calculation.iterate(iter_count=500)
+    controls.courant_number = 8
+    calculation.iterate(iter_count=1000)
 
     # --- Converged force values ---
     drag_val = get_report_value("body-drag")
@@ -221,8 +221,10 @@ for alpha in alpha_list:
     graphics_settings.picture.save_picture(file_name=f"aa_mesh_independance_study/images/yplus2_{alpha}.png")
     print("yplus plot printed")
 
+    solver.settings.file.write(file_type = 'case-data', file_name = f"aa_mesh_independance_study/cruise_{alpha}")
+    print('pepe')
 
-print("\nDone. Files written to:", out_dir)
+    solver.exit()
 
 end = time.time()
 elapsed = end - start
