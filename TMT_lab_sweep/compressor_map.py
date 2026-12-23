@@ -8,7 +8,7 @@ import matplotlib.patheffects as pe
 from scipy.interpolate import griddata, PchipInterpolator
 
 BASE_DIR = sys.argv[1] if len(sys.argv) > 1 else "/home/dlysenko/simulations/TMT_lab_sweep"
-AVG_STEPS = 480      # mean over the last 480 steps (2 revolutions at 1.5 deg/step)
+AVG_STEPS = 240      # mean over the last 200 steps (2 revolutions at 1.5 deg/step)
 
 
 def mean_last(folder, name):

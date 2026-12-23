@@ -108,11 +108,11 @@ def run_case(rpm, mdot, outlet_pressure_atm=1.15, processor_count=4):
         units.new_unit(quantity="angular-velocity", units_name="rev/min",
                        scale_factor=1., offset=0.)
 
-        # viscous = solver.settings.setup.models.viscous
-        # viscous.model = "k-omega"
-        # viscous.k_omega_model = "sst"
-        # viscous.options.curvature_correction = True
-        # viscous.options.compressibility_effects = True
+        viscous = solver.settings.setup.models.viscous
+        viscous.model = "k-omega"
+        viscous.k_omega_model = "sst"
+        viscous.options.curvature_correction = True
+        viscous.options.compressibility_effects = True
 
         solver.settings.solution.methods.spatial_discretization.gradient_scheme = \
             "least-square-cell-based"
