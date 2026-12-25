@@ -7,9 +7,18 @@ import os
 import glob
 import csv
 import time
+from farfield1 import farfield1
+
+s = 0.64
+M = 0.95
+
+p_inf, T_inf , mu_inf = farfield1(M)
 
 start = time.time()
-mesh_filename = r"aa_mesh_independance_study/Cruise_half_body.msh.h5"
+mesh_filename = f"aa_mesh_independance_study/Cruise_half_body_s{s}.msh.h5"
+
+os.makedirs("aa_mesh_independance_study/images", exist_ok=True)
+os.makedirs("aa_mesh_independance_study/results", exist_ok=True)
 
 #######################################################################################
 # Switch to Solver 
@@ -42,7 +51,7 @@ camera = views.camera
 solver_general_settings = General(solver)
 
 solver_general_settings.solver.type = "density-based-implicit"
-solver_general_settings.operating_conditions.operating_pressure = 101325 #Pa
+solver_general_settings.operating_conditions.operating_pressure = p_inf #Pa
 
 setup = Setup(solver)
 setup.models.energy.enabled = True
@@ -52,16 +61,26 @@ setup.materials.fluid["air"].viscosity.option = "sutherland"
 farfield = solver.settings.setup.boundary_conditions.pressure_far_field["farfield"]
 symmetry = SymmetryBoundary(solver, name='symmetry')
 
-farfield.momentum.mach_number.value = 1.49442667
+farfield.momentum.mach_number.value = M
 farfield.momentum.gauge_pressure.value = 0
-farfield.thermal.temperature.value = 298.15 #K
+farfield.thermal.temperature.value = T_inf #K
 
 solver.settings.setup.models.viscous.model = "k-omega"
 solver.settings.setup.models.viscous.k_omega_model = "sst"
 solver.settings.setup.models.viscous.options.curvature_correction = True
 solver.settings.setup.models.viscous.options.compressibility_effects = True
 
-solver.settings.solution.methods.high_speed_numerics.enable = True
+methods = solver.settings.solution.methods
+methods.high_speed_numerics.enable = True
+
+##### ONLY FOR TRANSONIC???
+methods.flux_type = "ausm"  # or keep "roe-fds" if you prefer, but AUSM is much calmer on normal shocks
+methods.gradient_scheme = "green-gauss-node-based"  # smoother shock capturing than cell-based
+
+# Explicit URFs / CFL safety for transonic
+controls = Controls(solver)
+controls.advanced.solution_steering.enable = False  # if you want full manual control
+#######
 
 solver.settings.solution.monitor.residual.equations["continuity"].absolute_criteria = 1e-5
 solver.settings.solution.monitor.residual.equations["x-velocity"].absolute_criteria = 1e-5
@@ -71,8 +90,6 @@ solver.settings.solution.monitor.residual.equations["k"].absolute_criteria = 1e-
 solver.settings.solution.monitor.residual.equations["omega"].absolute_criteria = 1e-5
 
 controls = Controls(solver)
-
-
 
 #######################################################################################
 # Setup
@@ -91,8 +108,7 @@ zones = [
     'wing_te',
     'horizontal_stabilizer_tip',
     'vertical_stabilizer_tip',
-    'wing_tip',
-    'body_end'
+    'wing_tip'
 ]
 
 report_defs = solver.settings.solution.report_definitions
@@ -101,26 +117,28 @@ report_files = solver.settings.solution.monitor.report_files
 # --- Drag report ---
 report_defs.drag["body-drag"] = {}
 report_defs.drag["body-drag"].zones = zones
+report_defs.drag["body-drag"].report_output_type = "Drag Force"
 
 # --- Lift report ---
 report_defs.lift["body-lift"] = {}
 report_defs.lift["body-lift"].zones = zones
+report_defs.lift["body-lift"].report_output_type = "Lift Force"
 
 # --- Moment report at puntita ---
 report_defs.moment["body-moment"] = {}
 report_defs.moment["body-moment"].zones = zones
+report_defs.moment["body-moment"].report_output_type = "Moment"
 report_defs.moment["body-moment"].mom_center = [0.0, 0.0, 0.0]
-report_defs.moment["body-moment"].mom_axis = [0.0, 0.0, 1.0]
+report_defs.moment["body-moment"].mom_axis = [0.0, 1.0, 0.0]
 
-report_defs.drag["body-drag"].force_vector = [1, 1, 1]
-report_defs.lift["body-lift"].force_vector = [1, 1, 1]
-  
+ref = solver.settings.setup.reference_values
+ref.compute(from_zone_type="pressure-far-field", from_zone_name="farfield")
 
 #######################################################################################
 # AoA sweep
 # =====================================================================================
 
-alpha_list = [0, 5, 10]  # degrees
+alpha_list = [0,5]  # degrees
 
 results_forces = []   
 results_moments = []    
@@ -128,7 +146,7 @@ convergence_data = {}
 
 out_dir = os.path.expanduser('aa_mesh_independance_study/results')
 os.makedirs(out_dir, exist_ok=True)
-forces_moments_csv_path = os.path.join(out_dir, "forces_moments_vs_aoa.csv")
+forces_moments_csv_path = os.path.join(out_dir, f"forces_moments_vs_aoa_s{s}_M{M}.csv")
 
 def append_row_to_csv(path, row_dict):
     file_exists = os.path.isfile(path)
@@ -144,16 +162,52 @@ def get_report_value(name):
     numeric_values = [v for v in values if isinstance(v, (int, float))]
     return numeric_values[-1] if numeric_values else None
 
+
+def run_until_converged(max_iter=2000, step=50, tol=0.001, window=4):
+    """Stop when drag, lift and moment have all levelled off."""
+    calculation = RunCalculation(solver)
+    names = ["body-drag", "body-lift", "body-moment"]
+    history = {name: [] for name in names}
+    c_ref = 0.2464  # mean aerodynamic chord [m]
+
+    for done in range(step, max_iter + 1, step):
+        calculation.iterate(iter_count=step)
+        for name in names:
+            history[name].append(get_report_value(name))
+
+        if len(history["body-drag"]) < window:
+            continue
+
+        drag = abs(history["body-drag"][-1])
+        # Minimum scales, so values near zero (lift at AoA = 0) can converge
+        floors = {"body-drag": 0.0, "body-lift": drag, "body-moment": drag * c_ref}
+
+        variation, ok = {}, True
+        for name in names:
+            last = history[name][-window:]
+            scale = max(abs(last[-1]), floors[name])
+            variation[name] = (max(last) - min(last)) / scale
+            ok = ok and variation[name] <= tol
+
+        print(", ".join(f"{n}: {v:.2%}" for n, v in variation.items()))
+        if ok:
+            print(f"Converged after {done} extra iterations")
+            return
+    print(f"WARNING: not converged after {max_iter} extra iterations")
+
 for alpha in alpha_list:
 
     print(f"\n=== Running AoA = {alpha} deg ===")
 
-    farfield.momentum.flow_direction = (-np.cos(np.deg2rad(alpha)), np.sin(np.deg2rad(alpha)), 0.0)
-    conv_file_name = os.path.join(out_dir, f"drag_conv_alpha_{alpha}.out")
+    farfield.momentum.flow_direction = (-np.cos(np.deg2rad(alpha)), 0.0, -np.sin(np.deg2rad(alpha)))
+    conv_file_name = os.path.join(out_dir, f"drag_conv_alpha_{alpha}_s{s}_M{M}.out")
+    report_defs.drag["body-drag"].force_vector = [-np.cos(np.deg2rad(alpha)), 0.0, -np.sin(np.deg2rad(alpha))]
+    report_defs.lift["body-lift"].force_vector = [np.sin(np.deg2rad(alpha)), 0.0, -np.cos(np.deg2rad(alpha))]
+
 
     rf_name = f"drag-rf-{alpha}"
     report_files[rf_name] = {}
-    report_files[rf_name].report_defs = ["body-drag"]
+    report_files[rf_name].report_defs = ["body-drag", "body-lift", "body-moment"]
     report_files[rf_name].file_name = conv_file_name
     report_files[rf_name].print = True
 
@@ -163,19 +217,39 @@ for alpha in alpha_list:
     initialize.standard_initialize()
     # initialize.fmg.fmg_initialize()
 
-    # --- Run ---
-    calculation = RunCalculation(solver)
-    controls.courant_number = 1
-    calculation.iterate(iter_count=100)
-    controls.courant_number = 5
-    calculation.iterate(iter_count=500)
-    controls.courant_number = 8
-    calculation.iterate(iter_count=1000)
+        # --- Run ---
+    controls.courant_number = 0.5
+    calculation.iterate(iter_count=150)
+
+    if 0.8 <= M <= 1.2:
+        controls.courant_number = 1.0  # keep transonic gentle
+    else:
+        controls.courant_number = 5.0
+    calculation.iterate(iter_count=300)
+
+    if 0.8 <= M <= 1.2:
+        controls.courant_number = 2.0  # cap transonic at 1.5–2.0
+    else:
+        controls.courant_number = 8.0
+    run_until_converged()
+
+
+    del report_files[rf_name]   # stop logging into this alpha's file
 
     # --- Converged force values ---
     drag_val = get_report_value("body-drag")
     lift_val = get_report_value("body-lift")
     moment_val = get_report_value("body-moment")
+
+    # # 1. What type is the report set to?
+    # print(report_defs.drag["body-drag"].report_output_type())
+
+    # # 2. Independent check: Fluent's own force report
+    # a = np.deg2rad(alpha)
+    # solver.tui.report.forces.wall_forces(
+    #     "yes", float(-np.cos(a)), 0.0, float(-np.sin(a)), "no"
+    # )
+    # print(f"Report definition drag: {drag_val}")
 
     force_row = {"AoA": alpha, "Lift": lift_val, "Drag": drag_val, "Moment": moment_val}
     results_forces.append(force_row)
@@ -193,7 +267,7 @@ for alpha in alpha_list:
     camera.zoom(factor=15)
     camera.pan(right=3.15, up=0)
 
-    graphics.picture.save_picture(file_name=f"aa_mesh_independance_study/images/mach_{alpha}.png")
+    graphics.picture.save_picture(file_name=f"aa_mesh_independance_study/images/mach_{alpha}_s{s}_M{M}.png")
     print("Mach Plot Printed")
 
     ### Yplus Plot ###
@@ -211,21 +285,37 @@ for alpha in alpha_list:
     camera.zoom(factor=25)       
     camera.pan(right=-3.15, up=-3.1)   
 
-    graphics_settings.picture.save_picture(file_name=f"aa_mesh_independance_study/images/yplus_{alpha}.png")
+    graphics_settings.picture.save_picture(file_name=f"aa_mesh_independance_study/images/yplus_{alpha}_s{s}_M{M}.png")
     print("yplus plot printed")
 
     views.restore_view(view_name="bottom")
     camera.zoom(factor=25)
     camera.pan(right=3.15, up=0)
 
-    graphics_settings.picture.save_picture(file_name=f"aa_mesh_independance_study/images/yplus2_{alpha}.png")
+    graphics_settings.picture.save_picture(file_name=f"aa_mesh_independance_study/images/yplus2_{alpha}_s{s}_M{M}.png")
     print("yplus plot printed")
 
-    solver.settings.file.write(file_type = 'case-data', file_name = f"aa_mesh_independance_study/cruise_{alpha}")
+    ### Cp Plot, side view ###
+    graphics.contour["cp_contour"] = {}
+    cp_contour = solver.settings.results.graphics.contour["cp_contour"]
+    cp_contour.field = "pressure-coefficient"
+    cp_contour.surfaces_list = zones
+    cp_contour.filled = True
+    cp_contour.node_values = True
+    cp_contour.display()
+
+    views.restore_view(view_name="bottom")
+    camera.zoom(factor=25)
+    camera.pan(right=3.15, up=0)
+
+    graphics.picture.save_picture(file_name=f"aa_mesh_independance_study/images/cp_{alpha}_s{s}_M{M}.png")
+    print("Cp plot printed")
+
+    solver.settings.file.write(file_type = 'case-data', file_name = f"aa_mesh_independance_study/cruise_{alpha}_s{s}_M{M}")
     print('pepe')
 
-    solver.exit()
 
+solver.exit()
 end = time.time()
 elapsed = end - start
 print(f"Total execution time: {elapsed:.2f} seconds")
