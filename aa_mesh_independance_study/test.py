@@ -9,8 +9,8 @@ import csv
 import time
 from farfield1 import farfield1
 
-s = 0.64
-M = 0.95
+s = 0.8
+M = 1.2
 
 p_inf, T_inf , mu_inf = farfield1(M)
 
@@ -73,13 +73,15 @@ solver.settings.setup.models.viscous.options.compressibility_effects = True
 methods = solver.settings.solution.methods
 methods.high_speed_numerics.enable = True
 
-##### ONLY FOR TRANSONIC???
-methods.flux_type = "ausm"  # or keep "roe-fds" if you prefer, but AUSM is much calmer on normal shocks
-methods.gradient_scheme = "green-gauss-node-based"  # smoother shock capturing than cell-based
+# ##### ONLY FOR TRANSONIC???
+# solver.tui.solve.set.flux_type(1)
+# methods.gradient_scheme = "green-gauss-node-based"  # smoother shock capturing than cell-based
 
-# Explicit URFs / CFL safety for transonic
-controls = Controls(solver)
-controls.advanced.solution_steering.enable = False  # if you want full manual control
+# print("Flux type state:", solver.settings.solution.methods.flux_type.get_state())
+# print("Gradient scheme:", solver.settings.solution.methods.gradient_scheme.get_state())
+
+# solver.tui.solve.set.nb_gradient_boundary_option("yes", "yes")
+
 #######
 
 solver.settings.solution.monitor.residual.equations["continuity"].absolute_criteria = 1e-5
@@ -138,7 +140,7 @@ ref.compute(from_zone_type="pressure-far-field", from_zone_name="farfield")
 # AoA sweep
 # =====================================================================================
 
-alpha_list = [0,5]  # degrees
+alpha_list = [5]  # degrees
 
 results_forces = []   
 results_moments = []    
@@ -162,9 +164,8 @@ def get_report_value(name):
     numeric_values = [v for v in values if isinstance(v, (int, float))]
     return numeric_values[-1] if numeric_values else None
 
-
-def run_until_converged(max_iter=2000, step=50, tol=0.001, window=4):
-    """Stop when drag, lift and moment have all levelled off."""
+def run_until_converged(max_iter=2000, step=50, tol=0.005, window=2):
+    """Stop when drag, lift and moment have levelled off over `window * step` iters."""
     calculation = RunCalculation(solver)
     names = ["body-drag", "body-lift", "body-moment"]
     history = {name: [] for name in names}
@@ -179,8 +180,7 @@ def run_until_converged(max_iter=2000, step=50, tol=0.001, window=4):
             continue
 
         drag = abs(history["body-drag"][-1])
-        # Minimum scales, so values near zero (lift at AoA = 0) can converge
-        floors = {"body-drag": 0.0, "body-lift": drag, "body-moment": drag * c_ref}
+        floors = {"body-drag": 1e-9, "body-lift": max(drag, 1e-9), "body-moment": max(drag * c_ref, 1e-9)}
 
         variation, ok = {}, True
         for name in names:
@@ -192,8 +192,12 @@ def run_until_converged(max_iter=2000, step=50, tol=0.001, window=4):
         print(", ".join(f"{n}: {v:.2%}" for n, v in variation.items()))
         if ok:
             print(f"Converged after {done} extra iterations")
-            return
-    print(f"WARNING: not converged after {max_iter} extra iterations")
+            return {n: float(np.mean(history[n][-window:])) for n in names}, True
+
+    print(f"WARNING: not converged after {max_iter} extra iterations — returning cycle average")
+    avg_window = min(len(history["body-drag"]), window)
+    return {n: float(np.mean(history[n][-avg_window:])) for n in names}, False
+
 
 for alpha in alpha_list:
 
@@ -218,28 +222,20 @@ for alpha in alpha_list:
     # initialize.fmg.fmg_initialize()
 
         # --- Run ---
-    controls.courant_number = 0.5
-    calculation.iterate(iter_count=150)
-
-    if 0.8 <= M <= 1.2:
-        controls.courant_number = 1.0  # keep transonic gentle
-    else:
-        controls.courant_number = 5.0
-    calculation.iterate(iter_count=300)
-
-    if 0.8 <= M <= 1.2:
-        controls.courant_number = 2.0  # cap transonic at 1.5–2.0
-    else:
-        controls.courant_number = 8.0
-    run_until_converged()
-
+    calculation = RunCalculation(solver)
+    controls.courant_number = 1.0
+    calculation.iterate(iter_count=100)
+    controls.courant_number = 5.0
+    calculation.iterate(iter_count=200)
+    controls.courant_number = 10.0
+    calculation.iterate(iter_count=200)
+    
+    forces, converged = run_until_converged()
+    drag_val = forces["body-drag"]
+    lift_val = forces["body-lift"]
+    moment_val = forces["body-moment"]
 
     del report_files[rf_name]   # stop logging into this alpha's file
-
-    # --- Converged force values ---
-    drag_val = get_report_value("body-drag")
-    lift_val = get_report_value("body-lift")
-    moment_val = get_report_value("body-moment")
 
     # # 1. What type is the report set to?
     # print(report_defs.drag["body-drag"].report_output_type())

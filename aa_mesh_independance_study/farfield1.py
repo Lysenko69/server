@@ -13,7 +13,7 @@ def farfield1(mach, T0=None):
     if mach <= 0:
         raise ValueError("Mach number must be positive")
     if T0 is None:
-        T0 = 322.0 if mach <= 1.3 else 338.7
+        T0 = 338.7
 
     T = T0 / (1 + (GAMMA - 1) / 2 * mach**2)
     mu = 1.716e-5 * (T / 273.15) ** 1.5 * (273.15 + 110.4) / (T + 110.4)
