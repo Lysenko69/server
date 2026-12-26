@@ -7,10 +7,12 @@ import os
 import glob
 import csv
 import time
+import math
 from farfield1 import farfield1
+from collections import deque
 
 s = 0.8
-M = 3
+M = 2.0
 
 p_inf, T_inf , mu_inf = farfield1(M)
 
@@ -145,7 +147,7 @@ ref.compute(from_zone_type="pressure-far-field", from_zone_name="farfield")
 # AoA sweep
 # =====================================================================================
 
-alpha_list = [-6, 5, 16]  # degrees
+alpha_list = [-6.0, -4.35, 5.11, 10.52, 16.0]  # degrees
 
 results_forces = []   
 results_moments = []    
@@ -169,14 +171,24 @@ def get_report_value(name):
         raise ValueError(f"No numeric value returned for report '{name}': {values}")
     return float(numeric_values[-1])
 
-import math
 
-def run_until_converged(max_iter=2000, step=50, tol=0.005, c_ref=0.2464):
-    """Stop when drag, lift, and moment change by <= tol between two steps."""
+def run_until_converged(
+    max_iter=2000,
+    step=50,
+    tol=0.001,
+    c_ref=0.2464,
+    patience=3,
+    window=6,          # 6 * 50 = 300 iterations
+    tol_mean=0.002,    # max drift between first half and second half mean
+    tol_amp=0.01,      # max peak-to-peak amplitude (1%)
+):
+    """Stop on strict convergence OR bounded stationary oscillation."""
     calculation = RunCalculation(solver)
     names = ["body-drag", "body-lift", "body-moment"]
+    history = deque(maxlen=window)
     prev = None
     curr = None
+    streak = 0
 
     for done in range(step, max_iter + 1, step):
         calculation.iterate(iter_count=step)
@@ -186,27 +198,63 @@ def run_until_converged(max_iter=2000, step=50, tol=0.005, c_ref=0.2464):
             print(f"ERROR: non-finite value (NaN/Inf) at {done} iterations: {curr}")
             return curr, False
 
+        history.append(curr)
+
+        # Dynamic scaling floors based on current point
+        drag = abs(curr["body-drag"])
+        lift = abs(curr["body-lift"])
+        floors = {
+            "body-drag": max(drag * 0.01, 1e-6),
+            "body-lift": max(drag, 1e-6),
+            "body-moment": max(0.05 * max(drag, lift) * c_ref, 1e-6),
+        }
+
+        # --- Check 1: Strict point-to-point convergence ---
         if prev is not None:
-            drag = abs(curr["body-drag"])
-            floors = {
-                "body-drag": 1e-9,
-                "body-lift": max(drag, 1e-9),
-                "body-moment": max(drag * c_ref, 1e-9),
-            }
             rel_change = {
                 n: abs(curr[n] - prev[n]) / max(abs(curr[n]), floors[n])
                 for n in names
             }
-            print(", ".join(f"{n}: {v:.2%}" for n, v in rel_change.items()))
+            print(f"[{done}] step: " + ", ".join(f"{n}: {v:.3%}" for n, v in rel_change.items()))
 
             if all(v <= tol for v in rel_change.values()):
-                print(f"Converged after {done} extra iterations")
-                return {n: (prev[n] + curr[n]) / 2 for n in names}, True
+                streak += 1
+                if streak >= patience:
+                    print(f"Converged (strict) after {done} extra iterations")
+                    return curr, "strict"
+            else:
+                streak = 0
+
+        # --- Check 2: Bounded stationary oscillation ---
+        if len(history) == window:
+            half = window // 2
+            mean_drift = {}
+            amp = {}
+            for n in names:
+                vals = [h[n] for h in history]
+                m1 = sum(vals[:half]) / half
+                m2 = sum(vals[half:]) / (window - half)
+                denom = max(abs(sum(vals) / window), floors[n])
+                mean_drift[n] = abs(m2 - m1) / denom
+                amp[n] = (max(vals) - min(vals)) / denom
+
+            if all(mean_drift[n] <= tol_mean and amp[n] <= tol_amp for n in names):
+                avg_vals = {n: sum(h[n] for h in history) / window for n in names}
+                print(
+                    f"Converged (oscillating mean) after {done} extra iterations | "
+                    + ", ".join(f"{n}: drift={mean_drift[n]:.3%}, amp={amp[n]:.3%}" for n in names)
+                )
+                return avg_vals, "oscillating"
 
         prev = curr
 
+    # Fallback: return window mean if available, otherwise last value
+    if len(history) >= 2:
+        fallback = {n: sum(h[n] for h in history) / len(history) for n in names}
+    else:
+        fallback = curr
     print(f"WARNING: not converged after {max_iter} extra iterations")
-    return curr, False
+    return fallback, "unconverged"
 
 
 
@@ -248,7 +296,7 @@ for alpha in alpha_list:
 
     del report_files[rf_name]   # stop logging into this alpha's file
 
-    force_row = {"AoA": alpha, "Lift": lift_val, "Drag": drag_val, "Moment": moment_val}
+    force_row = {"AoA": alpha, "Lift": lift_val, "Drag": drag_val, "Moment": moment_val, "Converged": converged}
     results_forces.append(force_row)
     append_row_to_csv(forces_moments_csv_path, force_row)   
 
@@ -308,7 +356,7 @@ for alpha in alpha_list:
     graphics.picture.save_picture(file_name=f"aa_cruise_aoa_sweep/images/cp_{alpha}_M{M}.png")
     print("Cp plot printed")
 
-    solver.settings.file.write(file_type = 'case-data', file_name = f"aa_cruise_aoa_sweep/cruise_{alpha}_M{M}")
+    solver.settings.file.write(file_type = 'case-data', file_name = f"aa_cruise_aoa_sweep/case_data/cruise_{alpha}_M{M}")
     print('pepe')
 
 
